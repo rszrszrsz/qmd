@@ -3350,8 +3350,6 @@ describe("Reindex Collection", () => {
 });
 
 describe("Reindex Collection file sync state (#962)", () => {
-  const BODY_CAP = 262_144;
-
   async function collectionDir(prefix: string): Promise<string> {
     const dir = join(testDir, `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     await mkdir(dir, { recursive: true });
@@ -3517,11 +3515,11 @@ describe("Reindex Collection file sync state (#962)", () => {
     }
   });
 
-  test("files over 10 MB are skipped with FILE_TOO_LARGE and not indexed", async () => {
+  test("files over 16 MB are skipped with FILE_TOO_LARGE and not indexed", async () => {
     const store = await createTestStore();
     const dir = await collectionDir("sync-too-large");
     try {
-      await writeFile(join(dir, "big.md"), "a".repeat(10 * 1024 * 1024 + 1));
+      await writeFile(join(dir, "big.md"), "a".repeat(16 * 1024 * 1024 + 1));
       await writeFile(join(dir, "small.md"), "# Small\n\nfits\n");
 
       const result = await reindexCollection(store, dir, "**/*.md", "notes");
@@ -3536,14 +3534,14 @@ describe("Reindex Collection file sync state (#962)", () => {
     }
   });
 
-  test("a previously indexed file that grows past 10 MB is reported and deactivated", async () => {
+  test("a previously indexed file that grows past 16 MB is reported and deactivated", async () => {
     const store = await createTestStore();
     const dir = await collectionDir("sync-grown");
     const file = join(dir, "doc.md");
     try {
       await writeFile(file, "# A\n\nalpha\n");
       await reindexCollection(store, dir, "**/*.md", "notes");
-      await writeFile(file, "# A\n\n" + "a".repeat(10 * 1024 * 1024));
+      await writeFile(file, "# A\n\n" + "a".repeat(16 * 1024 * 1024));
 
       const result = await reindexCollection(store, dir, "**/*.md", "notes");
       expect(result.skippedFiles).toEqual([{ file: "doc.md", code: "FILE_TOO_LARGE" }]);
@@ -3757,7 +3755,7 @@ describe("Reindex Collection file sync state (#962)", () => {
     }
   });
 
-  test("searchFTS returns at most 256 KiB of a document body", async () => {
+  test("searchFTS returns the full document body beyond 256 KiB", async () => {
     const store = await createTestStore();
     try {
       const body = "# Long\n\nzebracap " + "x".repeat(300 * 1024);
@@ -3765,14 +3763,14 @@ describe("Reindex Collection file sync state (#962)", () => {
 
       const results = store.searchFTS("zebracap", 5);
       expect(results).toHaveLength(1);
-      expect(results[0]!.body!.length).toBe(BODY_CAP);
-      expect(results[0]!.body).toBe(body.slice(0, BODY_CAP));
+      expect(results[0]!.body!.length).toBe(body.length);
+      expect(results[0]!.body).toBe(body);
     } finally {
       await cleanupTestDb(store);
     }
   });
 
-  test("searchVec returns at most 256 KiB of a document body", async () => {
+  test("searchVec returns the full document body beyond 256 KiB", async () => {
     const store = await createTestStore();
     try {
       const body = "# Long\n\nvector cap " + "y".repeat(300 * 1024);
@@ -3783,8 +3781,24 @@ describe("Reindex Collection file sync state (#962)", () => {
 
       const results = await store.searchVec("q", "cap-model", 5, undefined, undefined, [1, 0, 0]);
       expect(results).toHaveLength(1);
-      expect(results[0]!.body!.length).toBe(BODY_CAP);
-      expect(results[0]!.body).toBe(body.slice(0, BODY_CAP));
+      expect(results[0]!.body!.length).toBe(body.length);
+      expect(results[0]!.body).toBe(body);
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
+  test("getHashesForEmbedding returns the full document body beyond 256 KiB", async () => {
+    const store = await createTestStore();
+    try {
+      const body = "# Long\n\nembed body " + "z".repeat(300 * 1024);
+      const hash = await hashContent(body);
+      await insertTestDocument(store.db, "docs", { name: "long", body, hash, displayPath: "long.md" });
+
+      const rows = store.getHashesForEmbedding();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.body.length).toBe(body.length);
+      expect(rows[0]!.body).toBe(body);
     } finally {
       await cleanupTestDb(store);
     }
@@ -5095,9 +5109,7 @@ describe("Vector Search collection filter", () => {
     await insertVecDoc(store, collection, "vanishhash", [vector(0.9, 0.44)]);
     await insertVecDoc(store, collection, "farhash", [vector(0.8, 0.6)]);
 
-    // Replays another process's orphaned-content cleanup landing between
-    // document resolution and the body read.
-    const bodySql = "SELECT CASE WHEN length(CAST(doc AS BLOB)) <= 262144 THEN doc ELSE substr(doc, 1, 262144) END AS doc FROM content WHERE hash = ?";
+    const bodySql = "SELECT doc FROM content WHERE hash = ?";
     const racing: Database = {
       prepare: (sql: string) => {
         const statement = store.db.prepare(sql);

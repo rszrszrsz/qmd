@@ -449,11 +449,11 @@ describe("searchFTS with a collection scope and a metadata filter together", () 
     expect(results.map(r => r.displayPath)).toEqual(["small/target.md"]);
   });
 
-  test("keeps the 256 KiB body cap on the scoped path", async () => {
+  test("returns full bodies beyond 256 KiB on the scoped path", async () => {
     await insertDoc("small", "long.md", `# Long\n\nalpha ${"z".repeat(300 * 1024)}`, { status: "published" });
 
     const results = searchFTS(store.db, "alpha", 5, "small", published);
     expect(results).toHaveLength(1);
-    expect(results[0]!.body!.length).toBe(262_144);
+    expect(results[0]!.body).toBe(`# Long\n\nalpha ${"z".repeat(300 * 1024)}`);
   });
 });

@@ -151,21 +151,6 @@ export function splitGlobMask(mask: string): string[] {
 
 export const DEFAULT_MULTI_GET_MAX_BYTES = 64 * 1024; // 64KB
 
-/**
- * Characters of a document body that search results, the vector body lookup
- * and getHashesForEmbedding return (SQLite's substr counts characters), so one
- * very large document cannot put its whole text on the heap per result.
- */
-const BODY_CAP_CHARS = 262_144;
-
-/**
- * SQL for the first BODY_CAP_CHARS characters of a body column. substr()
- * stops at an embedded NUL, so a body whose UTF-8 encoding fits the cap is
- * returned whole and only a longer one goes through substr().
- */
-function cappedBodySql(column: string): string {
-  return `CASE WHEN length(CAST(${column} AS BLOB)) <= ${BODY_CAP_CHARS} THEN ${column} ELSE substr(${column}, 1, ${BODY_CAP_CHARS}) END`;
-}
 export const DEFAULT_EMBED_MAX_DOCS_PER_BATCH = 64;
 export const DEFAULT_EMBED_MAX_BATCH_BYTES = 64 * 1024 * 1024; // 64MB
 export const DEFAULT_EMBED_MAX_DURATION_MS = 30 * 60 * 1000; // 30 minutes; see EmbedOptions.maxDurationMs
@@ -1938,10 +1923,7 @@ function deleteFileSyncStateForCollection(db: Database, collectionName: string, 
 const RACY_SYNC_WINDOW_MS = 2000;
 const UNTRUSTED_SYNC_MTIME = -1;
 
-/**
- * Maximum file size to index — prevents OOM on accidental binary inclusion.
- */
-export const REINDEX_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+export const REINDEX_MAX_FILE_SIZE = 16 * 1024 * 1024;
 
 /**
  * Deactivate a previously indexed file that can no longer be indexed (it
@@ -5344,7 +5326,7 @@ export function searchFTS(db: Database, query: string, limit: number = 20, colle
       'qmd://' || d.collection || '/' || d.path as filepath,
       d.collection || '/' || d.path as display_path,
       d.title,
-      ${cappedBodySql("content.doc")} as body,
+      content.doc as body,
       d.hash,
       fm.bm25_score,
       dm.metadata_json
@@ -5650,9 +5632,7 @@ function searchVecSnapshot(db: Database, embedding: number[], limit: number, col
   const scan = knnVecScanner(db, collectionIds !== undefined, filter);
   const resolve = vecDocumentResolver(db, filter);
   const queryVec = new Float32Array(embedding);
-  // Bodies are capped at BODY_CAP_CHARS, as in searchFTS, so a large document cannot
-  // put its whole text on the heap for each result.
-  const bodyOf = db.prepare(`SELECT ${cappedBodySql("doc")} AS doc FROM content WHERE hash = ?`);
+  const bodyOf = db.prepare(`SELECT doc FROM content WHERE hash = ?`);
 
   // Each target yields its own nearest `limit` documents (or all it holds), so
   // merging them by distance gives the scope's exact nearest `limit`. Ties go
@@ -5707,7 +5687,7 @@ export function getHashesForEmbedding(db: Database, model: string = DEFAULT_EMBE
   const fingerprint = getEmbeddingFingerprint(model);
   return withLazyContentVectorMigration(db, () => {
     const stmt = db.prepare(`
-    SELECT d.hash, ${cappedBodySql("c.doc")} as body, MIN(d.path) as path
+    SELECT d.hash, c.doc as body, MIN(d.path) as path
     FROM documents d
     JOIN content c ON d.hash = c.hash
     LEFT JOIN (

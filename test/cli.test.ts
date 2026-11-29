@@ -689,12 +689,12 @@ describe("CLI Add Command", () => {
     }
   });
 
-  test("collection add skips files over 10 MB", async () => {
+  test("collection add skips files over 16 MB", async () => {
     const env = await createIsolatedTestEnv("skip-too-large");
     const collectionDir = join(testDir, `skip-too-large-${testCounter}`);
     await mkdir(collectionDir, { recursive: true });
     await writeFile(join(collectionDir, "good.md"), "alpha\n");
-    await writeFile(join(collectionDir, "big.md"), "a".repeat(10 * 1024 * 1024 + 1));
+    await writeFile(join(collectionDir, "big.md"), "a".repeat(16 * 1024 * 1024 + 1));
 
     const { stdout, stderr, exitCode } = await runQmd(
       ["collection", "add", collectionDir, "--name", "skip-too-large"],
@@ -702,8 +702,8 @@ describe("CLI Add Command", () => {
     );
     expect(exitCode).toBe(0);
     expect(stdout).toContain("Indexed: 1 new");
-    expect(stderr).toContain("Skipped file over 10 MB: big.md");
-    expect(stderr).toContain("Skipped 1 file(s) over 10 MB");
+    expect(stderr).toContain("Skipped file over 16 MB: big.md");
+    expect(stderr).toContain("Skipped 1 file(s) over 16 MB");
     expect(stderr).not.toContain("unreadable");
   });
 
