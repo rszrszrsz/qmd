@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Forward `SIGINT`, `SIGTERM`, and `SIGHUP` to spawned child processes in `bin/qmd`, with `SIGKILL` escalation after `QMD_SHUTDOWN_GRACE_MS` (default 5000 ms) or on a second signal, preventing orphaned child processes.
 - Preserve full document bodies across FTS, vector search, and embedding queries (removing the 256 KiB truncation cap) and raise the per-file indexing limit from 10 MiB to 16 MiB.
 - Bound query expansion variants (at most 2 per type and 6 total, excluding normalized duplicates and original-query restatements) for both fresh and cached results.
 - Keep local embedding inputs in a single evaluation batch so pooled embeddings cover the full input (#1121). Run `qmd embed --force` to refresh existing vectors.

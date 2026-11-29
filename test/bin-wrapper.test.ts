@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -428,5 +428,159 @@ describe("bin/qmd package wrapper", () => {
     expect(result.stderr).toContain("bun install && bun run build");
     expect(result.stderr).toContain("npm install && npm run build");
     expect(result.stderr).toContain("qmd doctor");
+  });
+
+  async function waitForFile(path: string, timeoutMs = 5000): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (existsSync(path)) {
+        const content = readFileSync(path, "utf8").trim();
+        if (content) return content;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out waiting for ${path}`);
+  }
+
+  function isPidAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function waitForPidExit(pid: number, timeoutMs = 5000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!isPidAlive(pid)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return !isPidAlive(pid);
+  }
+
+  test("forwards SIGTERM to spawned child without leaving an orphan", async () => {
+    const { root, runtimeBin } = makeTempFixture();
+    const packageRoot = makePackage(root, "node_modules/@tobilu/qmd", ["bun.lock"]);
+    const readyPath = join(root, "child-pid.txt");
+    const signalLogPath = join(root, "child-signal.txt");
+    const childScript = join(root, "child-worker.mjs");
+    writeFileSync(
+      childScript,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'process.on("SIGTERM", () => {',
+        '  writeFileSync(process.env.QMD_TEST_SIGNAL_LOG, "SIGTERM");',
+        '  process.exit(0);',
+        '});',
+        'writeFileSync(process.env.QMD_TEST_READY, String(process.pid));',
+        'setInterval(() => {}, 60_000);',
+        '',
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(runtimeBin, "bun"),
+      `#!/bin/sh\nexec "${REAL_NODE}" "${childScript}" "$@"\n`,
+    );
+    chmodSync(join(runtimeBin, "bun"), 0o755);
+
+    const parent = spawn(REAL_NODE, [join(packageRoot, "bin", "qmd"), "status"], {
+      env: {
+        ...process.env,
+        PATH: `${runtimeBin}${delimiter}${process.env.PATH ?? ""}`,
+        QMD_TEST_READY: readyPath,
+        QMD_TEST_SIGNAL_LOG: signalLogPath,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let childPid: number | undefined;
+    try {
+      childPid = Number(await waitForFile(readyPath));
+      expect(childPid).toBeGreaterThan(0);
+      expect(isPidAlive(childPid)).toBe(true);
+
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        parent.once("exit", (code, signal) => resolve({ code, signal }));
+      });
+      parent.kill("SIGTERM");
+
+      const result = await exited;
+      expect(result.code).toBe(143);
+      expect(result.signal).toBeNull();
+      expect(readFileSync(signalLogPath, "utf8")).toBe("SIGTERM");
+      expect(await waitForPidExit(childPid)).toBe(true);
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+      if (childPid && isPidAlive(childPid)) {
+        try { process.kill(childPid, "SIGKILL"); } catch {}
+      }
+    }
+  });
+
+  test("escalates to SIGKILL when spawned child ignores SIGTERM past QMD_SHUTDOWN_GRACE_MS", async () => {
+    const { root, runtimeBin } = makeTempFixture();
+    const packageRoot = makePackage(root, "node_modules/@tobilu/qmd", ["bun.lock"]);
+    const readyPath = join(root, "stubborn-pid.txt");
+    const signalLogPath = join(root, "stubborn-signal.txt");
+    const childScript = join(root, "stubborn-worker.mjs");
+    writeFileSync(
+      childScript,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'process.on("SIGTERM", () => {',
+        '  writeFileSync(process.env.QMD_TEST_SIGNAL_LOG, "SIGTERM");',
+        '});',
+        'writeFileSync(process.env.QMD_TEST_READY, String(process.pid));',
+        'setInterval(() => {}, 60_000);',
+        '',
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(runtimeBin, "bun"),
+      `#!/bin/sh\nexec "${REAL_NODE}" "${childScript}" "$@"\n`,
+    );
+    chmodSync(join(runtimeBin, "bun"), 0o755);
+
+    const parent = spawn(REAL_NODE, [join(packageRoot, "bin", "qmd"), "status"], {
+      env: {
+        ...process.env,
+        PATH: `${runtimeBin}${delimiter}${process.env.PATH ?? ""}`,
+        QMD_TEST_READY: readyPath,
+        QMD_TEST_SIGNAL_LOG: signalLogPath,
+        QMD_SHUTDOWN_GRACE_MS: "200",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stderr = "";
+    parent.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    let childPid: number | undefined;
+    try {
+      childPid = Number(await waitForFile(readyPath));
+      expect(childPid).toBeGreaterThan(0);
+      expect(isPidAlive(childPid)).toBe(true);
+
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+        parent.once("exit", (code, signal) => resolve({ code, signal }));
+      });
+      parent.kill("SIGTERM");
+
+      const result = await exited;
+      expect(result.code).toBe(143);
+      expect(result.signal).toBeNull();
+      expect(readFileSync(signalLogPath, "utf8")).toBe("SIGTERM");
+      expect(stderr).toContain("forced termination");
+      expect(await waitForPidExit(childPid)).toBe(true);
+    } finally {
+      if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+      if (childPid && isPidAlive(childPid)) {
+        try { process.kill(childPid, "SIGKILL"); } catch {}
+      }
+    }
   });
 });

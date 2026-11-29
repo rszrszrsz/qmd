@@ -190,8 +190,75 @@ if (runtimeAlreadySelected) {
     shell: needsShell,
   });
 
+  const forwardedSignals = process.platform === "win32"
+    ? ["SIGINT", "SIGTERM"]
+    : ["SIGHUP", "SIGINT", "SIGTERM"];
+  const signalExitCode = new Map([
+    ["SIGHUP", 129],
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ]);
+  const rawGrace = process.env.QMD_SHUTDOWN_GRACE_MS?.trim() ?? "";
+  const parsedGrace = rawGrace === "" ? Number.NaN : Number(rawGrace);
+  const shutdownGraceMs = Number.isFinite(parsedGrace) && parsedGrace >= 0 ? parsedGrace : 5000;
+  let firstSignal = null;
+  let forceKillTimer = null;
+  let timedOut = false;
+  const signalHandlers = new Map();
+
+  function childIsRunning() {
+    return child.exitCode === null && child.signalCode === null;
+  }
+
+  function killChild(signal) {
+    try {
+      child.kill(signal);
+    } catch {
+    }
+  }
+
+  function stopChild(signal) {
+    if (!childIsRunning()) return;
+
+    if (firstSignal !== null) {
+      killChild("SIGKILL");
+      return;
+    }
+
+    firstSignal = signal;
+    killChild(signal);
+    forceKillTimer = setTimeout(() => {
+      if (childIsRunning()) {
+        timedOut = true;
+        killChild("SIGKILL");
+      }
+    }, shutdownGraceMs);
+  }
+
+  for (const signal of forwardedSignals) {
+    const handler = () => stopChild(signal);
+    signalHandlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+
+  function removeSignalForwarding() {
+    if (forceKillTimer !== null) {
+      clearTimeout(forceKillTimer);
+      forceKillTimer = null;
+    }
+    for (const [signal, handler] of signalHandlers) {
+      process.off(signal, handler);
+    }
+  }
+
   child.on("exit", (code, signal) => {
-    if (signal) {
+    removeSignalForwarding();
+    if (firstSignal !== null) {
+      if (timedOut) {
+        process.stderr.write("qmd: child exceeded shutdown grace; forced termination\n");
+      }
+      process.exit(signalExitCode.get(firstSignal) ?? 1);
+    } else if (signal) {
       process.kill(process.pid, signal);
     } else {
       process.exit(code ?? 0);
@@ -199,6 +266,7 @@ if (runtimeAlreadySelected) {
   });
 
   child.on("error", (err) => {
+    removeSignalForwarding();
     const name = useSourceMode ? sourceRunner : runnerName;
     console.error(`qmd: failed to launch ${name}: ${err.message}`);
     process.exit(1);
