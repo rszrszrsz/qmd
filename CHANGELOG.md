@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Bound query expansion variants (at most 2 per type and 6 total, excluding normalized duplicates and original-query restatements) for both fresh and cached results.
 - Keep local embedding inputs in a single evaluation batch so pooled embeddings cover the full input (#1121). Run `qmd embed --force` to refresh existing vectors.
 
 ## [2.9.0] - 2026-11-17

@@ -75,6 +75,7 @@ import {
   type RerankDocument,
   type ILLMSession,
 } from "./llm.js";
+import { sanitizeQueryExpansions } from "./query-expansion.js";
 import type {
   NamedCollection,
   Collection,
@@ -5910,27 +5911,7 @@ function removeIncompleteEmbeddings(db: Database, expectedChunksByHash: Map<stri
 // Query expansion
 // =============================================================================
 
-/**
- * Drop exact repeats. Every entry costs one FTS or vector search, and the
- * model can emit the same line many times (#921). vec and hyde entries with
- * the same text are both kept because they route to different searches.
- */
-function uniqueExpansions(expansions: ExpandedQuery[]): ExpandedQuery[] {
-  const seen = new Set<string>();
-  return expansions.filter((e) => {
-    const key = `${e.type}\n${e.query}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 export async function expandQuery(query: string, model: string = DEFAULT_QUERY_MODEL, db: Database, llmOverride?: LlamaCpp): Promise<ExpandedQuery[]> {
-  // Check cache first — stored as JSON preserving types. Intent is
-  // deliberately absent from both the cache key and the generation call:
-  // feeding caller intent to the expansion model contaminates sub-queries
-  // with intent meta-language (see LlamaCpp.expandQuery), and keying the
-  // cache by intent multiplied the poisoned entries per (query, intent) pair.
   const cacheKey = getCacheKey("expandQuery", { query, model });
   const cached = getCachedResult(db, cacheKey);
   if (cached) {
@@ -5938,26 +5919,31 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
       const parsed = JSON.parse(cached) as unknown;
       if (!Array.isArray(parsed)) return [];
       const rows = parsed as Array<Record<string, unknown>>;
-      // Migrate old cache format: { type, text } → { type, query }
-      if (rows.length > 0 && typeof rows[0]?.query === "string") {
-        return uniqueExpansions(rows.map((r) => ({ type: r.type as ExpandedQuery["type"], query: String(r.query) })));
-      } else if (rows.length > 0 && typeof rows[0]?.text === "string") {
-        return uniqueExpansions(rows.map((r) => ({ type: r.type as ExpandedQuery["type"], query: String(r.text) })));
+      const field = typeof rows[0]?.query === "string" ? "query"
+        : typeof rows[0]?.text === "string" ? "text"
+        : null;
+      if (field) {
+        const cachedExpansions: ExpandedQuery[] = [];
+        for (const row of rows) {
+          const text = row[field];
+          if (typeof row.type === "string" && typeof text === "string") {
+            cachedExpansions.push({ type: row.type as ExpandedQuery["type"], query: text });
+          }
+        }
+        return sanitizeQueryExpansions(cachedExpansions, (q) => q.query, query);
       }
     } catch {
-      // Old cache format (pre-typed, newline-separated text) — re-expand
     }
   }
 
   const llm = llmOverride ?? getDefaultLlamaCpp();
-  // Note: LlamaCpp uses hardcoded model, model parameter is ignored
   const results = await llm.expandQuery(query);
 
-  // Map Queryable[] → ExpandedQuery[] (same shape, decoupled from llm.ts internals).
-  // Filter out entries that duplicate the original query text.
-  const expanded = uniqueExpansions(results
-    .filter(r => r.text !== query)
-    .map(r => ({ type: r.type, query: r.text })));
+  const expanded: ExpandedQuery[] = sanitizeQueryExpansions(
+    results.map(r => ({ type: r.type, query: r.text })),
+    (q) => q.query,
+    query,
+  );
 
   if (expanded.length > 0) {
     setCachedResult(db, cacheKey, JSON.stringify(expanded));

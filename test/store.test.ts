@@ -1367,6 +1367,99 @@ describe("Query expansion cache (#818)", () => {
     }
   });
 
+  test("expandQuery bounds a fresh expansion and caches only the bounded list", async () => {
+    const store = await createTestStore();
+    try {
+      const oversized = [
+        ...Array.from({ length: 20 }, () => ({ type: "hyde" as const, text: "Repeated Hyde Document" })),
+        { type: "vec" as const, text: "  Fresh Question " },
+        { type: "lex" as const, text: "alpha" },
+        { type: "lex" as const, text: "bravo" },
+        { type: "lex" as const, text: "charlie" },
+        { type: "vec" as const, text: "semantic one" },
+        { type: "vec" as const, text: "semantic two" },
+        { type: "hyde" as const, text: "Another Hyde Document" },
+      ];
+      const llm = new llmModule.LlamaCpp({ generateModel: "fake-generate-model" });
+      vi.spyOn(llm, "expandQuery").mockResolvedValue(oversized);
+      store.llm = llm;
+
+      const out = await store.expandQuery("fresh question");
+
+      expect(out).toEqual([
+        { type: "hyde", query: "Repeated Hyde Document" },
+        { type: "lex", query: "alpha" },
+        { type: "lex", query: "bravo" },
+        { type: "vec", query: "semantic one" },
+        { type: "vec", query: "semantic two" },
+        { type: "hyde", query: "Another Hyde Document" },
+      ]);
+
+      const cached = store.getCachedResult(
+        getCacheKey("expandQuery", { query: "fresh question", model: "fake-generate-model" }),
+      );
+      expect(JSON.parse(cached!)).toEqual(out);
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
+  test("expandQuery sanitizes an oversized cached expansion on read", async () => {
+    const store = await createTestStore();
+    try {
+      const model = store.llm?.generateModelName ?? DEFAULT_QUERY_MODEL;
+      const oversized = [
+        ...Array.from({ length: 26 }, () => ({ type: "hyde", query: "Repeated Hyde Document" })),
+        { type: "lex", query: "alpha" },
+        { type: "lex", query: "bravo" },
+        { type: "lex", query: "charlie" },
+        { type: "vec", query: "semantic one" },
+        { type: "vec", query: "semantic two" },
+        { type: "vec", query: "semantic three" },
+        { type: "hyde", query: "Another Hyde Document" },
+      ];
+      store.setCachedResult(
+        getCacheKey("expandQuery", { query: "cached question", model }),
+        JSON.stringify(oversized),
+      );
+
+      const out = await store.expandQuery("cached question");
+      expect(out).toEqual([
+        { type: "hyde", query: "Repeated Hyde Document" },
+        { type: "lex", query: "alpha" },
+        { type: "lex", query: "bravo" },
+        { type: "vec", query: "semantic one" },
+        { type: "vec", query: "semantic two" },
+        { type: "hyde", query: "Another Hyde Document" },
+      ]);
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
+  test("expandQuery sanitizes legacy cached { type, text } rows and drops original restatements", async () => {
+    const store = await createTestStore();
+    try {
+      const model = store.llm?.generateModelName ?? DEFAULT_QUERY_MODEL;
+      store.setCachedResult(
+        getCacheKey("expandQuery", { query: "cached question", model }),
+        JSON.stringify([
+          { type: "vec", text: "  Cached   QUESTION " },
+          { type: "vec", text: "A" },
+          { type: "vec", text: "B" },
+          { type: "vec", text: "C" },
+        ]),
+      );
+
+      expect(await store.expandQuery("cached question")).toEqual([
+        { type: "vec", query: "A" },
+        { type: "vec", query: "B" },
+      ]);
+    } finally {
+      await cleanupTestDb(store);
+    }
+  });
+
   test("hybridQuery drops a cached expansion whose sub-queries contributed nothing", async () => {
     const store = await createTestStore();
     try {
