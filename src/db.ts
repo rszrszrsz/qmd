@@ -115,14 +115,19 @@ function enableWal(db: Database, budgetMs: number): void {
  * restores the upstream fail-fast behaviour). See
  * https://bun.sh/docs/api/sqlite#busy-timeout.
  */
-export function openDatabase(path: string): Database {
+export function openDatabase(path: string, busyTimeoutOverride?: number): Database {
   const db = new _Database(path) as Database;
   const raw = process.env.QMD_SQLITE_BUSY_TIMEOUT;
   const parsed = raw !== undefined && raw !== "" ? Number(raw) : Number.NaN;
-  const busyTimeoutMs = Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 120_000;
-  db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
-  enableWal(db, busyTimeoutMs);
-  return db;
+  const busyTimeoutMs = busyTimeoutOverride ?? (Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 120_000);
+  try {
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+    enableWal(db, busyTimeoutMs);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 /**

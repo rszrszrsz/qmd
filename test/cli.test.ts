@@ -2636,8 +2636,7 @@ describe("status and collection list hide filesystem paths", () => {
 
     // Should show qmd:// URIs
     expect(stdout).toContain(`qmd://${collName}/`);
-    // Should NOT show full filesystem paths (except for the index location which is ok)
-    const lines = stdout.split('\n').filter(l => !l.includes('Index:'));
+    const lines = stdout.split('\n').filter(l => !l.includes('Index:') && !l.includes('Slot directory:'));
     const pathLines = lines.filter(l => l.includes('/Users/') || l.includes('/home/') || l.includes('/tmp/'));
     expect(pathLines.length).toBe(0);
   });

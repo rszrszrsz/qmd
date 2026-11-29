@@ -17,6 +17,7 @@ import {
   waitForDaemonPidfileOwnership,
 } from "./mcp-pid.js";
 import { EMBED_LOCK_BUSY_MESSAGE } from "./embed-lock.js";
+import { acquireQuerySlot, resolveQuerySlotLimit, querySlotDirectory, type QuerySlot } from "./query-slots.js";
 import { fileURLToPath } from "url";
 import { basename, dirname, join as pathJoin, relative as relativePath, resolve as pathResolve } from "path";
 import { parseArgs } from "util";
@@ -372,9 +373,23 @@ export async function finishSuccessfulCliCommand(options: FinishSuccessfulCliCom
   process.exitCode = 0;
 }
 
-// Ensure cursor is restored on exit
-process.on('SIGINT', () => { cursor.show(); process.exit(130); });
-process.on('SIGTERM', () => { cursor.show(); process.exit(143); });
+const cliAbortController = new AbortController();
+let activeQuerySlot: QuerySlot | undefined;
+
+process.on("SIGINT", () => {
+  cursor.show();
+  cliAbortController.abort();
+  activeQuerySlot?.release();
+  activeQuerySlot = undefined;
+  process.exit(130);
+});
+process.on("SIGTERM", () => {
+  cursor.show();
+  cliAbortController.abort();
+  activeQuerySlot?.release();
+  activeQuerySlot = undefined;
+  process.exit(143);
+});
 
 // Terminal progress bar using OSC 9;4 escape sequence (TTY only)
 const isTTY = process.stderr.isTTY;
@@ -587,6 +602,9 @@ async function showStatus(): Promise<void> {
   console.log(`${c.bold}QMD Status${c.reset}\n`);
   console.log(`Index: ${dbPath}`);
   console.log(`Size:  ${formatBytes(indexSize)}`);
+  const querySlotLimit = resolveQuerySlotLimit();
+  console.log(`Query slots: ${querySlotLimit ?? "unlimited"} (CLI query/vsearch)`);
+  if (querySlotLimit !== undefined) console.log(`Slot directory: ${querySlotDirectory()}`);
 
   // MCP daemon status (pidfile identity decides; scoped per --index)
   const { pidPath: mcpPidPath } = mcpDaemonPaths();
@@ -4756,6 +4774,8 @@ if (isMain) {
     process.exit(cli.values.help ? 0 : 1);
   }
 
+  try {
+  activeQuerySlot = await acquireQuerySlot(cli.command, cliAbortController.signal);
   switch (cli.command) {
     case "context": {
       const subcommand = cli.args[0];
@@ -5526,6 +5546,10 @@ if (isMain) {
       command: cli.command,
       format: cli.opts.format,
     });
+  }
+  } finally {
+    activeQuerySlot?.release();
+    activeQuerySlot = undefined;
   }
 
 } // end if (main module)

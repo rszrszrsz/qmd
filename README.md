@@ -1550,6 +1550,20 @@ llm_cache              -- Cached LLM responses (query expansion, rerank scores)
 
 ## Environment Variables
 
+`QMD_QUERY_SLOTS` sets a positive integer limit for simultaneous local CLI
+`query` and `vsearch` processes. A slot is held by the process running the models
+until model teardown finishes or that process dies. Waiting is reported on
+stderr and can be interrupted. Slots are shared across indexes and projects in
+`~/.cache/qmd-query-slots`; this path ignores `INDEX_PATH`, `XDG_CACHE_HOME` and
+project-local configuration. Do not delete the slot files while QMD is running.
+
+For a persistent user policy, write the number to `~/.config/qmd/query-slots`.
+The environment variable takes precedence. With neither setting, concurrency
+is unlimited; invalid settings fail explicitly. `qmd status` shows the effective
+limit and directory. `search`, `get`, `ls`, `status`, `embed`, `doctor` and MCP
+do not acquire slots. This limits covered model processes, not total RAM, and
+does not promise FIFO scheduling. All clients must use the same limit.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `XDG_CACHE_HOME` | `~/.cache` | Cache directory location |
